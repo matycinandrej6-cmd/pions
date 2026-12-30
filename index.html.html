@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Пион для тебя</title>
+<meta name="claude:search" content="Анимированная открытка: объёмный пион из букв распускается, вращается и рассыпается на частицы. Снизу прокручивается код. Тёмно-розовый фон, надпись «для тебя». Похоже на ASCII-цветы из коротких видео.">
+<style>
+:root{color-scheme:dark;--bg:#16040b;--text:#f1d9df;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--text);display:flex;flex-direction:column;font-family:system-ui,sans-serif;overflow:hidden}
+h1{font-weight:300;font-size:18px;text-align:center;margin:12px 0 0}
+h1::after{content:"|";animation:b 1s steps(1) infinite}@keyframes b{50%{opacity:0}}
+canvas{flex:1;min-height:0;width:100%;cursor:pointer}
+#win{height:26%;margin:8px;border-radius:12px;background:#15121a;border:1px solid #ffffff18;overflow:hidden;display:flex;flex-direction:column}
+#bar{padding:8px 12px;font-size:12px;opacity:.7}#bar b{letter-spacing:3px;color:#ff6a6a;margin-right:8px}
+pre{margin:0;padding:0 12px;flex:1;overflow:hidden;font:11px/16px ui-monospace,Menlo,monospace;color:#b9c4ee}
+</style></head><body>
+<h1>для тебя:</h1>
+<canvas id="c"></canvas>
+<div id="win"><div id="bar"><b>●●●</b>bloom.js</div><pre id="code"></pre></div>
+<script>
+const WORD = "длятебя";          // из этих букв состоит цветок
+const LOOP = 15, BREAK = 10.6;   // длина круга и момент рассыпания, сек
+// слои пиона: [лепестков, длина, угол подъёма]
+const LAYERS = [[8,1,.12],[8,.9,.35],[7,.78,.6],[7,.66,.85],[6,.52,1.08],[5,.4,1.28],[5,.28,1.4]];
+
+const clamp = x => Math.max(0, Math.min(1, x));
+const ease = x => { x = clamp(x); return x*x*(3-2*x); };
+
+// точка на лепестке: u - от центра к краю, v - поперёк
+function petal(layer, i, u, v, bloom) {
+  const [n, len, open] = LAYERS[layer];
+  const phi = 2*Math.PI*i/n + layer*0.47;
+  const a = 1.45 + (open - 1.45)*bloom + 0.35*u*u;   // раскрытие
+  const L = len*(1 + 0.08*Math.sin(v*9 + i*3)*u*u);  // рваный край пиона
+  const w = len*0.5*Math.pow(Math.sin(Math.PI*(0.05 + u*0.76)), 0.6)*(0.45 + 0.55*bloom);
+  const r = u*L*Math.cos(a), s = v*w;
+  const h = u*L*Math.sin(a) + v*v*w*0.4 + 0.035*Math.sin(v*11 + i)*u*u - layer*0.015;
+  return [r*Math.cos(phi) - s*Math.sin(phi), h, r*Math.sin(phi) + s*Math.cos(phi)];
+}
+
+// поворот цветка и наклон к зрителю
+function project(p, yaw) {
+  const x = p[0]*Math.cos(yaw) - p[2]*Math.sin(yaw);
+  const z = p[0]*Math.sin(yaw) + p[2]*Math.cos(yaw);
+  return [x, p[1]*0.45 + z*0.9, p[1]*0.9 - z*0.45];  // экран x, y, глубина
+}
+
+// освещение: чем прямее лепесток к свету, тем он ярче
+function shade(a, b, c) {
+  const u = [b[0]-a[0], b[1]-a[1], b[2]-a[2]], v = [c[0]-a[0], c[1]-a[1], c[2]-a[2]];
+  let n = [u[1]*v[2]-u[2]*v[1], u[2]*v[0]-u[0]*v[2], u[0]*v[1]-u[1]*v[0]];
+  const k = (n[2] < 0 ? -1 : 1) / (Math.hypot(...n) || 1);
+  return Math.max(0, k*(-0.45*n[0] + 0.55*n[1] + 0.7*n[2]));
+}
+
+const canvas = document.getElementById("c"), ctx = canvas.getContext("2d");
+const layer2 = document.createElement("canvas"), f = layer2.getContext("2d");
+const small = document.createElement("canvas"), g = small.getContext("2d");
+let W, H, R, start = performance.now(), dust = null, cells = [];
+function resize() {
+  const d = Math.min(devicePixelRatio || 1, 2);
+  W = canvas.clientWidth; H = canvas.clientHeight;
+  for (const c of [canvas, layer2]) { c.width = Math.max(1, W*d); c.height = Math.max(1, H*d); }
+  ctx.setTransform(d,0,0,d,0,0); f.setTransform(d,0,0,d,0,0);
+  small.width = Math.max(1, W/8|0); small.height = Math.max(1, H/8|0);
+  R = Math.min(W*0.43, H*0.45);
+}
+new ResizeObserver(resize).observe(canvas); resize();
+canvas.onclick = () => { start = performance.now(); dust = null; };
+
+function render(t) {
+  const bloom = ease((t - 0.3)/4.5), yaw = t*0.16;
+  const cw = Math.max(3.2, R/42), ch = cw*1.4, buf = new Map();
+  LAYERS.forEach(([n], l) => {
+    for (let i = 0; i < n; i++)
+      for (let a = 1; a <= 26; a++)
+        for (let b = -15; b <= 15; b++) {
+          const u = a/26, v = b/15;
+          const p = project(petal(l,i,u,v,bloom), yaw);
+          const x = Math.round(p[0]*R/cw), y = Math.round(-p[1]*R/ch);
+          const key = x + "," + y, old = buf.get(key);
+          if (old && old.z >= p[2]) continue;       // ближний закрывает дальний
+          const light = shade(p, project(petal(l,i,u+.02,v,bloom), yaw),
+                                 project(petal(l,i,u,v+.04,bloom), yaw));
+          const edge = a > 24 || Math.abs(b) > 13;
+          buf.set(key, {x: x*cw, y: y*ch, z: p[2], e: edge,
+            c: `hsl(${338 + l*2},${72 - (edge?10:0)}%,${Math.min(86, 16 + l*2 + light*38 + (edge?24:0))}%)`,
+            s: WORD[(((x + y*3) % WORD.length) + WORD.length) % WORD.length]});
+        }
+  });
+  cells = [...buf.values()];
+  for (let i = 0; i < 40; i++) {                    // жёлтые тычинки
+    const r = Math.sqrt(i/40)*R*0.09*bloom, a = i*2.4 + yaw;
+    cells.push({x: r*Math.cos(a), y: r*Math.sin(a)*0.8 - R*0.08, c: "#ffd56a", s: "*"});
+  }
+  return cw;
+}
+
+const flakes = Array.from({length: 26}, () => ({x: Math.random(), y: Math.random(), s: 2 + Math.random()*4, p: Math.random()*6}));
+function frame(now) {
+  const t = ((now - start)/1000) % LOOP;
+  if (t < BREAK) dust = null;
+  let cw = Math.max(3.2, R/42);
+  if (!dust) {
+    cw = render(Math.min(t, BREAK));
+    if (t >= BREAK) dust = cells.map(c => ({...c, vx: 20 + Math.random()*90, vy: (Math.random()-.6)*60, d: Math.random()*1.2}));
+  }
+  f.clearRect(0,0,W,H);
+  f.font = `bold ${cw*1.7}px ui-monospace, Menlo, monospace`;
+  f.textAlign = "center"; f.textBaseline = "middle";
+  for (const c of dust || cells) {
+    let x = W/2 + c.x, y = H/2 + c.y;
+    if (dust) {
+      const k = Math.max(0, t - BREAK - c.d);
+      x += c.vx*k*k*0.7; y += c.vy*k + Math.sin(k*3 + c.d*9)*8;
+      f.globalAlpha = clamp(1 - k/2.2);
+    } else f.globalAlpha = clamp(t/0.8);
+    f.fillStyle = c.c; f.fillText(c.s, x, y);
+  }
+  const bg = ctx.createRadialGradient(W/2, H/2, 0, W/2, H/2, Math.max(W,H)*0.7);
+  bg.addColorStop(0, "#4a0d22"); bg.addColorStop(1, "#16040b");
+  ctx.fillStyle = bg; ctx.fillRect(0,0,W,H);
+  g.clearRect(0,0,small.width,small.height); g.drawImage(layer2, 0,0,small.width,small.height);
+  ctx.globalCompositeOperation = "lighter"; ctx.globalAlpha = 0.6;
+  ctx.drawImage(small, 0,0,W,H);                    // свечение
+  ctx.globalCompositeOperation = "source-over"; ctx.globalAlpha = 1;
+  ctx.drawImage(layer2, 0,0,W,H);
+  ctx.fillStyle = "#e0507a88";
+  for (const p of flakes) {
+    ctx.beginPath();
+    ctx.ellipse(((p.x + now/60000 + Math.sin(now/900 + p.p)*.02) % 1)*W, ((p.y + now/(90000/p.s*3)) % 1)*H, p.s, p.s*.6, p.p + now/700, 0, 7);
+    ctx.fill();
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+const lines = [petal, project, shade, render].join("\n\n").split("\n");
+const pre = document.getElementById("code"); let n = 0;
+setInterval(() => {
+  pre.textContent = Array.from({length: 14}, (_, i) => lines[(n + i) % lines.length]).join("\n");
+  n++;
+}, 320);
+</script></body></html>
